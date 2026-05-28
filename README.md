@@ -216,5 +216,5 @@ This project is open source and available under the [MIT License](LICENSE).
 ---
 
 <p align="center">
-  Built for cricket fans everywhere · <strong>~3 weeks · April–May 2026</strong>
+  Built for cricket fans everywhere ·
 </p>
