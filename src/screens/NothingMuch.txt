@@ -1,0 +1,1595 @@
+/**
+ * ScoringScreen.tsx — Premium Dark UI Redesign
+ *
+ * Design System: DESIGN.md (Deep Navy / Neon Green / Cyan / Glassmorphism)
+ * All game logic is identical to the original. Only styles and layout have changed.
+ *
+ * Color constants mirror DESIGN.md exactly so this works standalone even when
+ * ThemeContext returns the old light palette. If your ThemeContext already returns
+ * the DESIGN.md dark palette, the D.* constants below will simply override nothing.
+ */
+
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import {
+  View, Text, TouchableOpacity, StyleSheet,
+  ScrollView, Modal, TextInput, Alert, BackHandler,
+} from 'react-native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import { Space, Radius, shared, titleCase } from '../utils/theme';
+import { useTheme } from '../context/ThemeContext';
+import { useMatch } from '../context/MatchContext';
+import {
+  BallEvent, BallType, BatsmanStats, BowlerStats, DismissalType, Innings,
+  generateId, createBatsmanStats, createBowlerStats,
+  formatOvers, calculateRunRate, calculateRequiredRunRate,
+  calculateStrikeRate, calculateEconomy, formatDismissal,
+} from '../types/match';
+import WormChart from '../components/WormChart';
+
+// ─── Design-system palette (DESIGN.md) ───────────────────────────────────────
+// These are used directly so the screen looks correct even if ThemeContext hasn't
+// been updated to the new palette yet.
+const D = {
+  bg:           '#0b1326',
+  bgLowest:     '#060e20',
+  surface:      '#171f33',
+  surfaceHigh:  '#222a3d',
+  surfaceTop:   '#2d3449',
+  surfaceBright:'#31394d',
+  border:       'rgba(255,255,255,0.07)',
+  borderAccent: 'rgba(255,255,255,0.12)',
+  primary:      '#4be277',
+  primaryDim:   'rgba(75,226,119,0.12)',
+  primaryGlow:  'rgba(75,226,119,0.25)',
+  secondary:    '#4cd7f6',
+  secondaryDim: 'rgba(76,215,246,0.12)',
+  tertiary:     '#ffb3b7',
+  tertiaryDim:  'rgba(255,179,183,0.12)',
+  error:        '#ff6b6b',
+  errorDim:     'rgba(255,107,107,0.15)',
+  textPrimary:  '#dae2fd',
+  textSecondary:'#8899bb',
+  textMuted:    '#5a6a8a',
+  six:          '#c084fc',   // purple
+  sixDim:       'rgba(192,132,252,0.15)',
+  amber:        '#fbbf24',
+  amberDim:     'rgba(251,191,36,0.12)',
+};
+
+// ─── Haptics (graceful fallback) ──────────────────────────────────────────────
+let Haptics: any = null;
+try { Haptics = require('expo-haptics'); } catch {}
+const triggerHaptic = (type: 'light' | 'medium' | 'heavy', enabled: boolean) => {
+  if (!enabled || !Haptics) return;
+  try {
+    if (type === 'heavy') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    else if (type === 'medium') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    else Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  } catch {}
+};
+
+// ─── ScoreHeader ──────────────────────────────────────────────────────────────
+
+const ScoreHeader: React.FC = () => {
+  const { match } = useMatch();
+  if (!match) return null;
+  const inn = match.currentInnings === 1 ? match.firstInnings : match.secondInnings;
+  if (!inn) return null;
+  const team = inn.battingTeamId === match.teamA.id ? match.teamA : match.teamB;
+  const crr = calculateRunRate(inn.totalRuns, inn.overs, inn.balls);
+  const isSecond = match.currentInnings === 2;
+  const target = isSecond && match.firstInnings ? match.firstInnings.totalRuns + 1 : 0;
+  const totalBalls = match.settings.totalOvers * 6;
+  const bowled = inn.overs * 6 + inn.balls;
+  const remaining = totalBalls - bowled;
+  const runsNeeded = target - inn.totalRuns;
+  const rrr = isSecond ? calculateRequiredRunRate(target, inn.totalRuns, remaining) : 0;
+
+  // Progress bar: overs completed / total
+  const progressFraction = Math.min(1, bowled / totalBalls);
+
+  return (
+    <View style={s.hero}>
+      {/* Subtle cyan gradient overlay */}
+      <View style={s.heroBg} pointerEvents="none" />
+
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        {/* Score */}
+        <View>
+          <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 2 }}>
+            <Text style={s.heroScore}>{inn.totalRuns}</Text>
+            <Text style={s.heroScoreDim}>/{inn.wickets}</Text>
+          </View>
+          {isSecond && runsNeeded > 0 && (
+            <Text style={s.heroNeed}>
+              Need <Text style={{ color: D.primary, fontWeight: '700' }}>{runsNeeded}</Text> in{' '}
+              <Text style={{ color: D.primary, fontWeight: '700' }}>{remaining}</Text> balls
+            </Text>
+          )}
+        </View>
+
+        {/* Right column */}
+        <View style={{ alignItems: 'flex-end', gap: 4 }}>
+          {isSecond && (
+            <Text style={s.heroMeta}>Target: <Text style={{ color: D.textPrimary, fontWeight: '700' }}>{target}</Text></Text>
+          )}
+          <Text style={s.heroMeta}>
+            RRR: <Text style={{ color: D.textPrimary }}>{isSecond ? rrr.toFixed(1) : '—'}</Text>
+            {'  •  '}
+            CRR: <Text style={{ color: D.textPrimary }}>{crr.toFixed(1)}</Text>
+          </Text>
+          <View style={s.oversChip}>
+            <Text style={s.oversChipText}>Overs: {formatOvers(inn.overs, inn.balls)} / {match.settings.totalOvers}</Text>
+          </View>
+        </View>
+      </View>
+
+      {/* Progress bar */}
+      <View style={s.progressTrack}>
+        <View style={[s.progressFill, { width: `${progressFraction * 100}%` as any }]} />
+      </View>
+    </View>
+  );
+};
+
+// ─── BallBadge ────────────────────────────────────────────────────────────────
+
+const BallBadge: React.FC<{ event: BallEvent }> = ({ event }) => {
+  let bg = D.surfaceHigh, tc = D.textMuted, label = '·', border = D.border, glow = 'transparent';
+  if (event.isWicket) {
+    bg = D.error; tc = '#fff'; label = 'W'; glow = 'rgba(255,107,107,0.35)';
+  } else if (event.ballType === 'wide') {
+    bg = D.amberDim; tc = D.amber; label = event.extraRuns > 1 ? `${event.extraRuns}wd` : 'WD';
+    border = D.amber + '60';
+  } else if (event.ballType === 'no-ball') {
+    bg = D.amberDim; tc = D.amber; label = event.runs > 0 ? `${event.runs}NB` : 'NB';
+    border = D.amber + '60'; border = D.amber + '60';
+  } else if (event.ballType === 'bye') {
+    bg = D.amberDim; tc = D.amber; label = `${event.extraRuns}b`; border = D.amber + '60';
+  } else if (event.ballType === 'leg-bye') {
+    bg = D.amberDim; tc = D.amber; label = `${event.extraRuns}lb`; border = D.amber + '60';
+  } else if (event.runs === 6) {
+    bg = D.sixDim; tc = D.six; label = '6'; border = D.six + '70'; glow = 'rgba(192,132,252,0.3)';
+  } else if (event.runs === 4) {
+    bg = D.secondaryDim; tc = D.secondary; label = '4'; border = D.secondary + '70';
+    glow = 'rgba(76,215,246,0.25)';
+  } else if (event.runs > 0) {
+    bg = D.primaryDim; tc = D.primary; label = String(event.runs); border = D.primary + '50';
+  }
+  return (
+    <View style={[s.badge, { backgroundColor: bg, borderColor: border,
+      shadowColor: glow, shadowOpacity: glow !== 'transparent' ? 1 : 0, shadowRadius: 8, shadowOffset: { width: 0, height: 0 }, elevation: glow !== 'transparent' ? 4 : 0 }]}>
+      <Text style={[s.badgeText, { color: tc }]}>{label}</Text>
+    </View>
+  );
+};
+
+// ─── RosterSuggestInput ───────────────────────────────────────────────────────
+
+const RosterSuggestInput: React.FC<{
+  value: string; onChange: (v: string) => void; placeholder: string;
+  roster: string[]; exclude?: string[];
+  style?: any; C: any;
+}> = ({ value, onChange, placeholder, roster, exclude = [], style, C }) => {
+  const [focus, setFocus] = useState(false);
+  const suggestions = roster.filter(
+    n => n && n.toLowerCase().includes(value.toLowerCase()) && !exclude.includes(n) && n !== value,
+  );
+  return (
+    <View>
+      <TextInput
+        style={[s.mInput, style]}
+        placeholder={placeholder} placeholderTextColor={D.textMuted}
+        value={value} onChangeText={onChange} autoCapitalize="words"
+        onFocus={() => setFocus(true)} onBlur={() => setTimeout(() => setFocus(false), 150)}
+      />
+      {focus && suggestions.length > 0 && (
+        <View style={s.sugBox}>
+          <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ maxHeight: 140 }}>
+            {suggestions.map(sug => (
+              <TouchableOpacity key={sug} style={s.sugRow}
+                onPress={() => { onChange(sug); setFocus(false); }}>
+                <Text style={{ color: D.textPrimary, fontSize: 14 }}>{sug}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      )}
+    </View>
+  );
+};
+
+// ─── ExtrasModal ──────────────────────────────────────────────────────────────
+
+interface ExtrasModalProps {
+  visible: boolean; type: BallType;
+  wideCountsAsRun: boolean; noBallCountsAsRun: boolean;
+  onSubmit: (runs: number, extraRuns: number) => void; onCancel: () => void;
+}
+const ExtrasModal: React.FC<ExtrasModalProps> = ({ visible, type, wideCountsAsRun, noBallCountsAsRun, onSubmit, onCancel }) => {
+  const [addRuns, setAddRuns] = useState(0);
+  const title = type === 'wide' ? 'Wide Ball' : type === 'no-ball' ? 'No Ball' : type === 'bye' ? 'Byes' : 'Leg Byes';
+  const penalty = (type === 'wide' && wideCountsAsRun) || (type === 'no-ball' && noBallCountsAsRun) ? 1 : 0;
+  const total = penalty + addRuns;
+  const handleConfirm = () => {
+    const extraRuns = total;
+    const battingRuns = (type === 'no-ball') ? addRuns : 0;
+    onSubmit(battingRuns, extraRuns);
+    setAddRuns(0);
+  };
+  const handleCancel = () => { setAddRuns(0); onCancel(); };
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <View style={s.overlay}>
+        <View style={s.modalBox}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Space.md }}>
+            <View style={[s.dot, { backgroundColor: D.amber }]} />
+            <Text style={s.modalTitle}>{title}</Text>
+          </View>
+          <Text style={s.modalLabel}>Additional runs scored</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Space.sm }}>
+            {[0, 1, 2, 3, 4, 5, 6].map((r) => (
+              <TouchableOpacity key={r}
+                style={[s.runChip, addRuns === r && s.runChipActive]}
+                onPress={() => setAddRuns(r)}>
+                <Text style={[s.runChipText, addRuns === r && { color: D.bg }]}>{r}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <View style={s.totalBox}>
+            <Text style={{ color: D.textSecondary, fontSize: 13 }}>
+              {penalty > 0 ? `${penalty} penalty + ${addRuns} extra = ` : ''}
+              <Text style={{ fontWeight: '700', color: D.textPrimary }}>{total} run{total !== 1 ? 's' : ''} total</Text>
+            </Text>
+          </View>
+          <View style={{ flexDirection: 'row', gap: Space.sm, marginTop: Space.md }}>
+            <TouchableOpacity style={s.mBtnGhost} onPress={handleCancel}>
+              <Text style={{ color: D.textSecondary, fontWeight: '600' }}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.mBtnPrimary} onPress={handleConfirm}>
+              <Text style={{ color: D.bg, fontWeight: '700' }}>Confirm</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+// ─── BowlerSelectModal ────────────────────────────────────────────────────────
+
+const BowlerSelectModal: React.FC<{
+  visible: boolean; bowlers: BowlerStats[]; currentId: string;
+  mandatory?: boolean; roster?: string[];
+  onConfirm: (b: BowlerStats) => void; onCancel: () => void;
+}> = ({ visible, bowlers, currentId, mandatory = false, roster = [], onConfirm, onCancel }) => {
+  const { C } = useTheme();
+  const [sel, setSel] = useState('');
+  const [name, setName] = useState('');
+  const available = bowlers.filter((b) => b.id !== currentId);
+  const usedNames = bowlers.map(b => b.name);
+  const confirm = () => {
+    if (sel) { const b = bowlers.find((b) => b.id === sel); if (b) { onConfirm(b); setSel(''); setName(''); } }
+    else if (name.trim()) { onConfirm(createBowlerStats(titleCase(name.trim()))); setName(''); }
+  };
+  const handleCancel = () => {
+    if (mandatory) { Alert.alert('Bowler Required', 'You must select a bowler before continuing.'); return; }
+    setSel(''); setName(''); onCancel();
+  };
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <View style={s.overlay}>
+        <View style={s.modalBox}>
+          <Text style={s.modalTitle}>{mandatory ? '⚡ New Over — Select Bowler' : 'Select Next Bowler'}</Text>
+          {mandatory && <Text style={[s.modalLabel, { marginBottom: Space.md }]}>A new over is starting. Choose who bowls next.</Text>}
+          {available.map((b) => (
+            <TouchableOpacity key={b.id}
+              style={[s.optBtn, sel === b.id && s.optBtnActive]}
+              onPress={() => { setSel(b.id); setName(''); }}>
+              <Text style={[{ color: D.textPrimary, fontWeight: '600', fontSize: 14 }]}>{b.name}</Text>
+              <Text style={{ color: D.textMuted, fontSize: 12 }}>{formatOvers(b.overs, b.balls)} · {b.runs}/{b.wickets}W</Text>
+            </TouchableOpacity>
+          ))}
+          <RosterSuggestInput C={C} value={name} onChange={(t) => { setName(t); setSel(''); }}
+            placeholder={available.length ? 'Or type new bowler…' : 'New bowler name'}
+            roster={roster} exclude={usedNames} />
+          <View style={{ flexDirection: 'row', gap: Space.sm, marginTop: Space.md }}>
+            {!mandatory && (
+              <TouchableOpacity style={s.mBtnGhost} onPress={handleCancel}>
+                <Text style={{ color: D.textSecondary, fontWeight: '600' }}>Cancel</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity style={s.mBtnPrimary} onPress={confirm} disabled={!sel && !name.trim()}>
+              <Text style={{ color: D.bg, fontWeight: '700' }}>Confirm</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+// ─── WicketModal ──────────────────────────────────────────────────────────────
+
+const DISMISSALS: { value: DismissalType; label: string }[] = [
+  { value: 'bowled', label: 'Bowled' }, { value: 'caught', label: 'Caught' },
+  { value: 'lbw', label: 'LBW' }, { value: 'stumped', label: 'Stumped' },
+  { value: 'hit-wicket', label: 'Hit Wkt' }, { value: 'run-out', label: 'Run Out' },
+];
+
+const WicketModal: React.FC<{
+  visible: boolean; striker: BatsmanStats | null; nonStriker: BatsmanStats | null;
+  currentBowler: BowlerStats | null; battingRoster?: string[];
+  onConfirm: (type: DismissalType, outId: string, newName: string, runsCompleted: number, fielderName?: string) => void;
+  onCancel: () => void;
+}> = ({ visible, striker, nonStriker, currentBowler, battingRoster = [], onConfirm, onCancel }) => {
+  const { C } = useTheme();
+  const [type, setType] = useState<DismissalType>('bowled');
+  const [outId, setOutId] = useState(striker?.id || '');
+  const [newName, setNewName] = useState('');
+  const [fielderName, setFielderName] = useState('');
+  const [runs, setRuns] = useState(0);
+  useEffect(() => { setOutId(striker?.id || ''); }, [striker]);
+  const confirm = () => {
+    if (!newName.trim()) { Alert.alert('Enter new batsman name'); return; }
+    if ((type === 'caught' || type === 'run-out' || type === 'stumped') && !fielderName.trim()) {
+      Alert.alert('Enter fielder name'); return;
+    }
+    let finalFielder = fielderName.trim();
+    if (type === 'caught' && finalFielder.toLowerCase() === currentBowler?.name.toLowerCase()) finalFielder = 'c & b';
+    onConfirm(type, outId || striker?.id || '', titleCase(newName.trim()), runs, finalFielder);
+    setType('bowled'); setOutId(striker?.id || ''); setNewName(''); setRuns(0); setFielderName('');
+  };
+  const cancel = () => { setType('bowled'); setOutId(striker?.id || ''); setNewName(''); setRuns(0); setFielderName(''); onCancel(); };
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <View style={s.overlay}>
+        <ScrollView contentContainerStyle={s.modalBox} keyboardShouldPersistTaps="handled">
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Space.md }}>
+            <View style={[s.dot, { backgroundColor: D.error }]} />
+            <Text style={s.modalTitle}>Wicket</Text>
+          </View>
+          <Text style={s.modalLabel}>How out?</Text>
+          <View style={s.chipGrid}>
+            {DISMISSALS.map((d) => (
+              <TouchableOpacity key={d.value}
+                style={[s.typeChip, type === d.value && s.typeChipActive]}
+                onPress={() => { setType(d.value); if (d.value !== 'run-out') setOutId(striker?.id || ''); }}>
+                <Text style={[s.typeChipText, type === d.value && { color: '#fff' }]}>{d.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {(type === 'caught' || type === 'run-out' || type === 'stumped') && (
+            <>
+              <Text style={[s.modalLabel, { marginTop: Space.md }]}>
+                {type === 'caught' ? 'Who caught it?' : type === 'run-out' ? 'Who ran them out?' : 'Stumped by?'}
+              </Text>
+              <TextInput style={s.mInput}
+                placeholder="Fielder name" placeholderTextColor={D.textMuted}
+                value={fielderName} onChangeText={setFielderName} />
+              {type === 'caught' && currentBowler && (
+                <TouchableOpacity style={s.optBtn} onPress={() => setFielderName(currentBowler.name)}>
+                  <Text style={{ color: D.textPrimary, fontWeight: '600', fontSize: 14 }}>Caught by Bowler ({currentBowler.name})</Text>
+                </TouchableOpacity>
+              )}
+            </>
+          )}
+          {type === 'run-out' && (
+            <>
+              <Text style={[s.modalLabel, { marginTop: Space.md }]}>Who got out?</Text>
+              {[striker, nonStriker].filter(Boolean).map((b) => (
+                <TouchableOpacity key={b!.id}
+                  style={[s.optBtn, outId === b!.id && { borderColor: D.error, backgroundColor: D.errorDim }]}
+                  onPress={() => setOutId(b!.id)}>
+                  <Text style={{ color: D.textPrimary, fontWeight: '600', fontSize: 14 }}>{b!.name}</Text>
+                </TouchableOpacity>
+              ))}
+              <Text style={[s.modalLabel, { marginTop: Space.md }]}>Runs completed before wicket</Text>
+              <View style={{ flexDirection: 'row', gap: Space.sm }}>
+                {[0, 1, 2, 3].map((r) => (
+                  <TouchableOpacity key={r}
+                    style={[s.runChip, runs === r && s.runChipActive]}
+                    onPress={() => setRuns(r)}>
+                    <Text style={[s.runChipText, runs === r && { color: D.bg }]}>{r}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </>
+          )}
+          <Text style={[s.modalLabel, { marginTop: Space.md }]}>New Batsman Name</Text>
+          <RosterSuggestInput C={{}} value={newName} onChange={setNewName}
+            placeholder="Enter name"
+            roster={battingRoster} exclude={[striker?.name || '', nonStriker?.name || ''].filter(Boolean)} />
+          <View style={{ flexDirection: 'row', gap: Space.sm, marginTop: Space.md }}>
+            <TouchableOpacity style={s.mBtnGhost} onPress={cancel}>
+              <Text style={{ color: D.textSecondary, fontWeight: '600' }}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[s.mBtnPrimary, { backgroundColor: D.error }]} onPress={confirm}>
+              <Text style={{ color: '#fff', fontWeight: '700' }}>Confirm Wicket</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+};
+
+// ─── ScorecardModal ───────────────────────────────────────────────────────────
+
+const ScorecardModal: React.FC<{ visible: boolean; onClose: () => void }> = ({ visible, onClose }) => {
+  const { match } = useMatch();
+  const [tab, setTab] = useState<1 | 2 | 3>(1);
+  if (!match) return null;
+
+  const team1 = match.firstInnings?.battingTeamId === match.teamA.id ? match.teamA : match.teamB;
+  const team2 = match.firstInnings?.battingTeamId === match.teamA.id ? match.teamB : match.teamA;
+  const team1Color = match.firstInnings?.battingTeamId === match.teamA.id ? match.settings.teamAColor : match.settings.teamBColor;
+  const team2Color = match.firstInnings?.battingTeamId === match.teamA.id ? match.settings.teamBColor : match.settings.teamAColor;
+
+  const renderInnings = (inn: Innings | null, teamName: string, teamColor: string) => {
+    if (!inn) return <Text style={[s.modalLabel, { margin: Space.md }]}>Not started yet</Text>;
+    const extras = inn.extras.wides + inn.extras.noBalls + inn.extras.byes + inn.extras.legByes;
+    return (
+      <ScrollView style={{ flexShrink: 1, marginTop: Space.sm }} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: Space.xl }}>
+        <Text style={[s.scTeamLabel, { color: teamColor ?? D.primary }]}>{teamName} — Batting</Text>
+        <View style={[s.scHeaderRow]}>
+          <Text style={[s.scCell, { flex: 2, color: D.textMuted }]}>Batsman</Text>
+          {['R', 'B', '4s', '6s', 'SR'].map((h) => (
+            <Text key={h} style={[s.scNum, { color: D.textMuted }]}>{h}</Text>
+          ))}
+        </View>
+        {inn.batsmen.map((b) => (
+          <View key={b.id} style={s.scDataRow}>
+            <View style={{ flex: 2, paddingRight: 4 }}>
+              <Text style={{ color: b.isOut ? D.textSecondary : D.textPrimary, fontWeight: b.isOut ? '400' : '600', fontSize: 13 }} numberOfLines={1}>
+                {b.name}{!b.isOut && inn.currentBatsmen.striker?.id === b.id ? ' *' : ''}
+              </Text>
+              {b.isOut && <Text style={{ color: D.textMuted, fontSize: 10 }} numberOfLines={1}>{formatDismissal(b)}</Text>}
+            </View>
+            <Text style={[s.scNum, { fontWeight: '700', color: D.textPrimary }]}>{b.runs}</Text>
+            <Text style={[s.scNum, { color: D.textMuted }]}>{b.balls}</Text>
+            <Text style={[s.scNum, { color: D.secondary }]}>{b.fours}</Text>
+            <Text style={[s.scNum, { color: D.six }]}>{b.sixes}</Text>
+            <Text style={[s.scNum, { color: D.textMuted }]}>{calculateStrikeRate(b.runs, b.balls).toFixed(0)}</Text>
+          </View>
+        ))}
+        <Text style={{ color: D.textMuted, fontSize: 12, marginTop: Space.xs, paddingHorizontal: 4 }}>
+          Extras: {extras} (wd {inn.extras.wides}, nb {inn.extras.noBalls}, b {inn.extras.byes}, lb {inn.extras.legByes})
+        </Text>
+        <Text style={{ fontWeight: '700', color: D.textPrimary, fontSize: 13, marginBottom: Space.md, paddingHorizontal: 4 }}>
+          Total: {inn.totalRuns}/{inn.wickets} ({formatOvers(inn.overs, inn.balls)} ov)
+        </Text>
+        <Text style={[s.scTeamLabel, { color: teamColor ?? D.secondary }]}>Bowling</Text>
+        <View style={s.scHeaderRow}>
+          <Text style={[s.scCell, { flex: 2, color: D.textMuted }]}>Bowler</Text>
+          {['O', 'M', 'R', 'W', 'Eco'].map((h) => (
+            <Text key={h} style={[s.scNum, { color: D.textMuted }]}>{h}</Text>
+          ))}
+        </View>
+        {inn.bowlers.map((bw) => {
+          const isCurrent = inn.currentBowler?.id === bw.id;
+          return (
+            <View key={bw.id} style={s.scDataRow}>
+              <Text style={{ flex: 2, color: isCurrent ? D.textPrimary : D.textSecondary, fontWeight: isCurrent ? '600' : '400', fontSize: 13 }}>{bw.name}</Text>
+              <Text style={[s.scNum, { color: D.textMuted }]}>{formatOvers(bw.overs, bw.balls)}</Text>
+              <Text style={[s.scNum, { color: D.textMuted }]}>{bw.maidens}</Text>
+              <Text style={[s.scNum, { color: D.textMuted }]}>{bw.runs}</Text>
+              <Text style={[s.scNum, { color: D.error, fontWeight: '700' }]}>{bw.wickets}</Text>
+              <Text style={[s.scNum, { color: D.textMuted }]}>{calculateEconomy(bw.runs, bw.overs, bw.balls).toFixed(1)}</Text>
+            </View>
+          );
+        })}
+      </ScrollView>
+    );
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <View style={[s.overlay, { justifyContent: 'flex-end' }]}>
+        <View style={[s.modalBox, { maxHeight: '90%', paddingBottom: 0 }]}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Space.md }}>
+            <Text style={s.modalTitle}>Live Scorecard</Text>
+            <TouchableOpacity onPress={onClose}>
+              <Text style={{ color: D.primary, fontSize: 16, fontWeight: '600' }}>Close</Text>
+            </TouchableOpacity>
+          </View>
+          {/* Tabs */}
+          <View style={{ flexDirection: 'row', gap: Space.sm, marginBottom: Space.md }}>
+            {[
+              { key: 1 as const, label: team1.name, color: team1Color ?? D.primary },
+              { key: 2 as const, label: team2.name, color: team2Color ?? D.secondary, disabled: !match.secondInnings },
+              { key: 3 as const, label: 'Worm', color: D.primary },
+            ].map(({ key, label, color, disabled }) => (
+              <TouchableOpacity key={key}
+                style={[s.scTab, tab === key && { borderColor: color, backgroundColor: color + '18' }]}
+                onPress={() => !disabled && setTab(key)} disabled={disabled}>
+                <Text style={[s.scTabText, { color: tab === key ? color : D.textMuted }, disabled && { opacity: 0.3 }]}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {tab === 1 && renderInnings(match.firstInnings, team1.name, team1Color)}
+          {tab === 2 && renderInnings(match.secondInnings, team2.name, team2Color)}
+          {tab === 3 && (
+            <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ paddingBottom: Space.xl }}>
+              <WormChart match={match} team1Color={team1Color} team2Color={team2Color} />
+            </ScrollView>
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+// ─── MatchEditModal ───────────────────────────────────────────────────────────
+
+const MatchEditModal: React.FC<{ visible: boolean; onClose: () => void }> = ({ visible, onClose }) => {
+  const { match, dispatch, canEditToss } = useMatch();
+  const { C } = useTheme();
+
+  const [activeTab, setActiveTab] = useState<'match' | 'players' | 'roster'>('match');
+  const [overs, setOvers] = useState('');
+  const [tossWinnerId, setTossWinnerId] = useState('');
+  const [tossDecision, setTossDecision] = useState<'bat' | 'bowl'>('bat');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
+  const [editingType, setEditingType] = useState<'batsman' | 'bowler'>('batsman');
+  const [rosterA, setRosterA] = useState<string[]>([]);
+  const [rosterB, setRosterB] = useState<string[]>([]);
+  const [newPlayerA, setNewPlayerA] = useState('');
+  const [newPlayerB, setNewPlayerB] = useState('');
+
+  useEffect(() => {
+    if (visible && match) {
+      setOvers(String(match.settings.totalOvers));
+      setTossWinnerId(match.tossWinnerId || '');
+      setTossDecision(match.tossDecision || 'bat');
+      setRosterA([...(match.teamARoster ?? [])]);
+      setRosterB([...(match.teamBRoster ?? [])]);
+      setNewPlayerA(''); setNewPlayerB('');
+    }
+  }, [visible, match]);
+
+  if (!match) return null;
+  const inn = match.currentInnings === 1 ? match.firstInnings : match.secondInnings;
+
+  const startEdit = (id: string, name: string, type: 'batsman' | 'bowler') => {
+    setEditingId(id); setEditingName(name); setEditingType(type);
+  };
+  const confirmEdit = () => {
+    if (!editingName.trim() || !editingId) return;
+    dispatch({ type: 'UPDATE_PLAYER_NAME', payload: { playerId: editingId, newName: titleCase(editingName.trim()), playerType: editingType } });
+    setEditingId(null); setEditingName('');
+  };
+  const handleSaveMatch = () => {
+    const o = parseInt(overs, 10);
+    if (!isNaN(o) && o > 0) dispatch({ type: 'UPDATE_SETTINGS', payload: { totalOvers: o } });
+    if (canEditToss && tossWinnerId) dispatch({ type: 'UPDATE_TOSS', payload: { winnerId: tossWinnerId, decision: tossDecision } });
+    onClose();
+  };
+  const handleSaveRoster = () => {
+    dispatch({ type: 'UPDATE_ROSTER', payload: { team: 'A', roster: rosterA.filter(Boolean) } });
+    dispatch({ type: 'UPDATE_ROSTER', payload: { team: 'B', roster: rosterB.filter(Boolean) } });
+    onClose();
+  };
+  const addPlayer = (team: 'A' | 'B') => {
+    if (team === 'A') {
+      const n = titleCase(newPlayerA.trim());
+      if (!n || rosterA.includes(n)) return;
+      setRosterA(prev => [...prev, n]); setNewPlayerA('');
+    } else {
+      const n = titleCase(newPlayerB.trim());
+      if (!n || rosterB.includes(n)) return;
+      setRosterB(prev => [...prev, n]); setNewPlayerB('');
+    }
+  };
+  const removePlayer = (team: 'A' | 'B', idx: number) => {
+    if (team === 'A') setRosterA(prev => prev.filter((_, i) => i !== idx));
+    else setRosterB(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  const Label = ({ t }: { t: string }) => (
+    <Text style={[s.modalLabel, { marginTop: Space.md }]}>{t}</Text>
+  );
+  const TABS = [{ key: 'match' as const, label: 'Match' }, { key: 'players' as const, label: 'Players' }, { key: 'roster' as const, label: 'Roster' }];
+
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <View style={s.overlay}>
+        <ScrollView contentContainerStyle={s.modalBox} keyboardShouldPersistTaps="handled">
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Space.md }}>
+            <Text style={s.modalTitle}>👥 Team Management</Text>
+            <TouchableOpacity onPress={onClose}><Text style={{ color: D.textMuted, fontSize: 22 }}>✕</Text></TouchableOpacity>
+          </View>
+          {/* Tabs */}
+          <View style={{ flexDirection: 'row', gap: 6, marginBottom: Space.md }}>
+            {TABS.map(t => (
+              <TouchableOpacity key={t.key}
+                style={[s.scTab, activeTab === t.key && { borderColor: D.primary, backgroundColor: D.primaryDim }]}
+                onPress={() => setActiveTab(t.key)}>
+                <Text style={[s.scTabText, activeTab === t.key && { color: D.primary }]}>{t.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {activeTab === 'match' && (
+            <>
+              <Label t="TOTAL OVERS" />
+              <TextInput style={s.mInput} keyboardType="numeric" value={overs} onChangeText={setOvers} maxLength={2}
+                placeholder="Number of overs" placeholderTextColor={D.textMuted} />
+              {canEditToss && (
+                <>
+                  <Label t="TOSS WINNER" />
+                  <View style={{ flexDirection: 'row', gap: Space.sm }}>
+                    {[match.teamA, match.teamB].map((team) => (
+                      <TouchableOpacity key={team.id}
+                        style={[s.optBtn, { flex: 1 }, tossWinnerId === team.id && s.optBtnActive]}
+                        onPress={() => setTossWinnerId(team.id)}>
+                        <Text style={{ color: D.textPrimary, fontWeight: '600', fontSize: 14 }}>{team.name}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <Label t="TOSS DECISION" />
+                  <View style={{ flexDirection: 'row', gap: Space.sm }}>
+                    {(['bat', 'bowl'] as const).map((d) => (
+                      <TouchableOpacity key={d}
+                        style={[s.optBtn, { flex: 1 }, tossDecision === d && s.optBtnActive]}
+                        onPress={() => setTossDecision(d)}>
+                        <Text style={{ color: D.textPrimary, fontWeight: '600', fontSize: 14 }}>{d.toUpperCase()} FIRST</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </>
+              )}
+              <TouchableOpacity style={[s.mBtnPrimary, { marginTop: Space.lg }]} onPress={handleSaveMatch}>
+                <Text style={{ color: D.bg, fontWeight: '700', fontSize: 15 }}>Save Match Settings</Text>
+              </TouchableOpacity>
+            </>
+          )}
+
+          {activeTab === 'players' && (
+            <>
+              {inn ? (
+                <>
+                  <Label t="BATSMEN IN CURRENT INNINGS" />
+                  {inn.batsmen.map((b) => (
+                    editingId === b.id ? (
+                      <View key={b.id} style={{ flexDirection: 'row', gap: Space.sm, marginBottom: 4 }}>
+                        <TextInput style={[s.mInput, { flex: 1 }]} value={editingName} onChangeText={setEditingName} autoFocus autoCapitalize="words" />
+                        <TouchableOpacity style={[s.mBtnPrimary, { flex: 0, paddingHorizontal: Space.md }]} onPress={confirmEdit}>
+                          <Text style={{ color: D.bg, fontWeight: '700' }}>✓</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <TouchableOpacity key={b.id} style={s.optBtn} onPress={() => startEdit(b.id, b.name, 'batsman')}>
+                        <Text style={{ color: D.textPrimary, fontWeight: '600', fontSize: 14 }}>{b.name}{b.isOut ? ' (out)' : ''}</Text>
+                        <Text style={{ color: D.primary, fontSize: 12 }}>✏️ Edit</Text>
+                      </TouchableOpacity>
+                    )
+                  ))}
+                  <Label t="BOWLERS IN CURRENT INNINGS" />
+                  {inn.bowlers.map((bw) => (
+                    editingId === bw.id ? (
+                      <View key={bw.id} style={{ flexDirection: 'row', gap: Space.sm, marginBottom: 4 }}>
+                        <TextInput style={[s.mInput, { flex: 1 }]} value={editingName} onChangeText={setEditingName} autoFocus autoCapitalize="words" />
+                        <TouchableOpacity style={[s.mBtnPrimary, { flex: 0, paddingHorizontal: Space.md }]} onPress={confirmEdit}>
+                          <Text style={{ color: D.bg, fontWeight: '700' }}>✓</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <TouchableOpacity key={bw.id} style={s.optBtn} onPress={() => startEdit(bw.id, bw.name, 'bowler')}>
+                        <Text style={{ color: D.textPrimary, fontWeight: '600', fontSize: 14 }}>{bw.name}</Text>
+                        <Text style={{ color: D.primary, fontSize: 12 }}>✏️ Edit</Text>
+                      </TouchableOpacity>
+                    )
+                  ))}
+                </>
+              ) : (
+                <Text style={{ color: D.textMuted, textAlign: 'center', marginTop: Space.lg }}>Innings not started yet.</Text>
+              )}
+            </>
+          )}
+
+          {activeTab === 'roster' && (
+            <>
+              {[
+                { team: 'A' as const, label: match.teamA.name, color: match.settings.teamAColor, roster: rosterA, newVal: newPlayerA, setNew: setNewPlayerA },
+                { team: 'B' as const, label: match.teamB.name, color: match.settings.teamBColor, roster: rosterB, newVal: newPlayerB, setNew: setNewPlayerB },
+              ].map(({ team, label, color, roster, newVal, setNew }) => (
+                <View key={team} style={{ marginBottom: Space.lg }}>
+                  <View style={[s.rosterHeader, { borderColor: (color ?? D.primary) + '40', backgroundColor: (color ?? D.primary) + '10' }]}>
+                    <Text style={{ color: color ?? D.primary, fontWeight: '800', fontSize: 13 }}>{label}</Text>
+                    <Text style={{ color: D.textMuted, fontSize: 11 }}>{roster.length} player{roster.length !== 1 ? 's' : ''}</Text>
+                  </View>
+                  {roster.map((name, idx) => (
+                    <View key={idx} style={[s.rosterRow, { borderColor: D.border }]}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View style={[s.rosterBadge, { backgroundColor: (color ?? D.primary) + '20' }]}>
+                          <Text style={{ color: color ?? D.primary, fontWeight: '700', fontSize: 10 }}>{idx + 1}</Text>
+                        </View>
+                        <Text style={{ color: D.textPrimary, fontSize: 14 }}>{name}</Text>
+                      </View>
+                      <TouchableOpacity onPress={() => removePlayer(team, idx)}>
+                        <Text style={{ color: D.error, fontSize: 18, paddingHorizontal: Space.sm }}>✕</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                  <View style={{ flexDirection: 'row', gap: Space.sm, marginTop: 6 }}>
+                    <TextInput
+                      style={[s.mInput, { flex: 1, borderColor: (color ?? D.primary) + '60' }]}
+                      placeholder={`Add player to ${label}`} placeholderTextColor={D.textMuted}
+                      value={newVal} onChangeText={setNew} autoCapitalize="words"
+                      returnKeyType="done" onSubmitEditing={() => addPlayer(team)}
+                    />
+                    <TouchableOpacity style={[s.mBtnPrimary, { flex: 0, paddingHorizontal: Space.md, backgroundColor: color ?? D.primary }]}
+                      onPress={() => addPlayer(team)}>
+                      <Text style={{ color: D.bg, fontWeight: '700', fontSize: 18 }}>+</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ))}
+              <TouchableOpacity style={s.mBtnPrimary} onPress={handleSaveRoster}>
+                <Text style={{ color: D.bg, fontWeight: '700', fontSize: 15 }}>Save Roster</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+};
+
+// ─── DLS Calculator Modal ─────────────────────────────────────────────────────
+
+const DLS_Z0 = [100, 83.8, 49.5, 26.5, 12.4, 7.6];
+const DLS_B  = [0.0467, 0.05, 0.0718, 0.0950, 0.1185, 0.1563];
+
+const dlsResource = (oversRemaining: number, wicketsFallen: number): number => {
+  const wf = Math.min(wicketsFallen, 10);
+  if (wf >= 10 || oversRemaining <= 0) return 0;
+  const idx = Math.min(wf, DLS_Z0.length - 1);
+  let z0 = DLS_Z0[idx];
+  if (wf > idx) z0 = DLS_Z0[DLS_Z0.length - 1] * (1 - (wf - idx) * 0.15);
+  const b = DLS_B[idx];
+  return z0 * (1 - Math.exp(-b * oversRemaining));
+};
+
+const DLSModal: React.FC<{ visible: boolean; onClose: () => void }> = ({ visible, onClose }) => {
+  const { match } = useMatch();
+  const [totalBatsmen, setTotalBatsmen] = useState('');
+  const [oversLostStr, setOversLostStr] = useState('');
+  const [dlsResult, setDlsResult] = useState<{ r1: number; r2: number; revisedTarget: number; parScore: number; runsToWin: number; runsAhead: number; } | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!visible) { setTotalBatsmen(''); setOversLostStr(''); setDlsResult(null); setError(''); }
+  }, [visible]);
+
+  if (!match?.firstInnings || !match.secondInnings) return null;
+
+  const firstScore = match.firstInnings.totalRuns;
+  const totalOvers = match.settings.totalOvers;
+  const inn2 = match.secondInnings;
+  const oversPlayedStr = `${inn2.overs}.${inn2.balls}`;
+  const oversPlayed = inn2.overs + inn2.balls / 6;
+  const wicketsDown = inn2.wickets;
+  const currentRuns = inn2.totalRuns;
+  const battingTeam = inn2.battingTeamId === match.teamA.id ? match.teamA : match.teamB;
+
+  const handleCalculate = () => {
+    setError(''); setDlsResult(null);
+    const tb = parseInt(totalBatsmen, 10);
+    const ol = parseFloat(oversLostStr);
+    if (isNaN(tb) || tb < 1 || tb > 11) { setError('Please enter a valid number of batsmen (1–11).'); return; }
+    if (isNaN(ol) || ol < 0) { setError('Please enter a valid number of overs lost (≥ 0).'); return; }
+    const r1 = dlsResource(totalOvers, 0);
+    const oversAvailableT2 = totalOvers - ol;
+    if (oversAvailableT2 <= 0) { setError('Overs lost cannot be ≥ total overs.'); return; }
+    const r2Full = dlsResource(oversAvailableT2, 0);
+    const remainingAtInterruption = oversAvailableT2 - oversPlayed;
+    if (remainingAtInterruption < 0) { setError('Overs played already exceed available overs.'); return; }
+    const resourcesAtInterruption = dlsResource(remainingAtInterruption, wicketsDown);
+    const resourcesAfterInterruption = dlsResource(Math.max(remainingAtInterruption - ol, 0), wicketsDown);
+    const r2 = r2Full - (resourcesAtInterruption - resourcesAfterInterruption);
+    const G50 = 245;
+    const parScoreRaw = r2 <= r1 ? firstScore * (r2 / r1) : firstScore + G50 * (r2 - r1) / 100;
+    const revisedTarget = Math.ceil(parScoreRaw) + 1;
+    const parScore = Math.ceil(parScoreRaw);
+    setDlsResult({ r1: parseFloat(r1.toFixed(1)), r2: parseFloat(r2.toFixed(1)), revisedTarget, parScore, runsToWin: revisedTarget - currentRuns, runsAhead: currentRuns - parScore });
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <View style={s.overlay}>
+        <ScrollView contentContainerStyle={s.modalBox} keyboardShouldPersistTaps="handled">
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Space.md }}>
+            <View>
+              <Text style={s.modalTitle}>🌧 DLS Calculator</Text>
+              <Text style={{ color: D.textMuted, fontSize: 12, marginTop: 2 }}>Standard Edition</Text>
+            </View>
+            <TouchableOpacity onPress={onClose}><Text style={{ color: D.textMuted, fontSize: 22 }}>✕</Text></TouchableOpacity>
+          </View>
+          <View style={[s.dlsInfoBox]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={s.modalLabel}>TEAM 1 SCORE</Text>
+              <Text style={s.modalLabel}>TOTAL OVERS</Text>
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={{ color: D.primary, fontSize: 22, fontWeight: '800' }}>{firstScore}</Text>
+              <Text style={{ color: D.textSecondary, fontSize: 22, fontWeight: '700' }}>{totalOvers}</Text>
+            </View>
+            <View style={{ height: 1, backgroundColor: D.border, marginVertical: Space.sm }} />
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={s.modalLabel}>TEAM 2 ({battingTeam.name})</Text>
+              <Text style={s.modalLabel}>WICKETS DOWN</Text>
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={{ color: D.textPrimary, fontWeight: '700' }}>{currentRuns} runs · {oversPlayedStr} ov</Text>
+              <Text style={{ color: D.error, fontWeight: '700' }}>{wicketsDown}</Text>
+            </View>
+          </View>
+          <Text style={[s.modalLabel, { marginTop: Space.lg }]}>TOTAL BATSMEN IN TEAM 2</Text>
+          <TextInput style={s.mInput} keyboardType="number-pad" maxLength={2}
+            placeholder="e.g. 8 (means 7 wickets max)" placeholderTextColor={D.textMuted}
+            value={totalBatsmen} onChangeText={setTotalBatsmen} />
+          <Text style={{ color: D.textMuted, fontSize: 11, marginTop: 2, marginBottom: 4 }}>Team with N batsmen can lose N−1 wickets.</Text>
+          <Text style={[s.modalLabel, { marginTop: Space.md }]}>OVERS LOST DUE TO INTERRUPTION</Text>
+          <TextInput style={s.mInput} keyboardType="decimal-pad" maxLength={4}
+            placeholder="e.g. 5 or 2.3" placeholderTextColor={D.textMuted}
+            value={oversLostStr} onChangeText={setOversLostStr} />
+          <Text style={{ color: D.textMuted, fontSize: 11, marginTop: 2, marginBottom: 4 }}>Overs removed from Team 2's innings.</Text>
+          {error ? <Text style={{ color: D.error, fontSize: 13, marginTop: Space.sm }}>{error}</Text> : null}
+          <TouchableOpacity style={[s.mBtnPrimary, { marginTop: Space.md }]} onPress={handleCalculate}>
+            <Text style={{ color: D.bg, fontWeight: '800', fontSize: 14 }}>CALCULATE DLS TARGET</Text>
+          </TouchableOpacity>
+          {dlsResult && (
+            <View style={s.dlsResult}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginBottom: Space.sm }}>
+                <View style={{ alignItems: 'center' }}>
+                  <Text style={s.modalLabel}>T1 RESOURCES</Text>
+                  <Text style={{ color: D.textPrimary, fontWeight: '700', fontSize: 18 }}>{dlsResult.r1}%</Text>
+                </View>
+                <View style={{ alignItems: 'center' }}>
+                  <Text style={s.modalLabel}>T2 RESOURCES</Text>
+                  <Text style={{ color: D.textPrimary, fontWeight: '700', fontSize: 18 }}>{dlsResult.r2}%</Text>
+                </View>
+              </View>
+              <View style={{ height: 1, backgroundColor: D.primary + '30', marginBottom: Space.md }} />
+              <Text style={{ color: D.primary, fontWeight: '900', fontSize: 32, textAlign: 'center' }}>Target: {dlsResult.revisedTarget}</Text>
+              <Text style={{ color: D.textSecondary, fontSize: 13, textAlign: 'center', marginBottom: Space.md }}>Par score to draw: {dlsResult.parScore}</Text>
+              <View style={{ height: 1, backgroundColor: D.primary + '30', marginBottom: Space.md }} />
+              {dlsResult.runsAhead >= 0 ? (
+                <Text style={{ color: D.primary, fontWeight: '700', fontSize: 15, textAlign: 'center' }}>
+                  ✅ {battingTeam.name} AHEAD by {dlsResult.runsAhead} run{dlsResult.runsAhead !== 1 ? 's' : ''}
+                </Text>
+              ) : (
+                <Text style={{ color: D.error, fontWeight: '700', fontSize: 15, textAlign: 'center' }}>
+                  ⬇ Need {dlsResult.runsToWin} more run{dlsResult.runsToWin !== 1 ? 's' : ''} to win
+                </Text>
+              )}
+              <Text style={{ color: D.textMuted, fontSize: 11, textAlign: 'center', marginTop: Space.sm }}>DLS Standard Edition · For reference only</Text>
+            </View>
+          )}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+};
+
+// ─── SuperOverModal ───────────────────────────────────────────────────────────
+
+const SuperOverModal: React.FC<{
+  visible: boolean;
+  battingRoster?: string[]; bowlingRoster?: string[];
+  onStart: (striker: BatsmanStats, nonStriker: BatsmanStats, bowler: BowlerStats) => void;
+  onDecline: () => void;
+}> = ({ visible, battingRoster = [], bowlingRoster = [], onStart, onDecline }) => {
+  const { C } = useTheme();
+  const [striker, setStriker] = useState('');
+  const [nonStriker, setNonStriker] = useState('');
+  const [bowler, setBowler] = useState('');
+  const [step, setStep] = useState<'ask' | 'players'>('ask');
+
+  const handleStart = () => {
+    if (!striker.trim() || !nonStriker.trim() || !bowler.trim()) { Alert.alert('Fill all names'); return; }
+    onStart(createBatsmanStats(titleCase(striker.trim())), createBatsmanStats(titleCase(nonStriker.trim())), createBowlerStats(titleCase(bowler.trim())));
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <View style={s.overlay}>
+        <View style={s.modalBox}>
+          {step === 'ask' ? (
+            <>
+              <Text style={{ fontSize: 48, textAlign: 'center', marginBottom: Space.md }}>🏏</Text>
+              <Text style={{ color: D.textPrimary, fontSize: 22, fontWeight: '700', textAlign: 'center', marginBottom: Space.sm }}>Match Tied!</Text>
+              <Text style={{ color: D.textSecondary, fontSize: 14, textAlign: 'center', marginBottom: Space.xl }}>
+                Would you like to play a Super Over to decide the winner?
+              </Text>
+              <View style={{ flexDirection: 'row', gap: Space.sm }}>
+                <TouchableOpacity style={s.mBtnGhost} onPress={onDecline}>
+                  <Text style={{ color: D.textSecondary, fontWeight: '600' }}>No, it's a Tie</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.mBtnPrimary} onPress={() => setStep('players')}>
+                  <Text style={{ color: D.bg, fontWeight: '700' }}>⚡ Super Over!</Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          ) : (
+            <>
+              <Text style={[s.modalTitle, { marginBottom: Space.md }]}>Super Over — Select Players</Text>
+              {[
+                { label: 'STRIKER', value: striker, set: setStriker },
+                { label: 'NON-STRIKER', value: nonStriker, set: setNonStriker },
+                { label: 'BOWLER', value: bowler, set: setBowler },
+              ].map(({ label, value, set }) => (
+                <View key={label} style={{ marginBottom: Space.sm }}>
+                  <Text style={s.modalLabel}>{label}</Text>
+                  <RosterSuggestInput C={{}} value={value} onChange={set}
+                    placeholder={`Name of ${label.toLowerCase()}`}
+                    roster={label === 'BOWLER' ? bowlingRoster : battingRoster}
+                    exclude={label === 'NON-STRIKER' ? [striker.trim()].filter(Boolean) : label === 'STRIKER' ? [nonStriker.trim()].filter(Boolean) : []} />
+                </View>
+              ))}
+              <TouchableOpacity style={[s.mBtnPrimary, { marginTop: Space.md }]} onPress={handleStart}>
+                <Text style={{ color: D.bg, fontWeight: '700' }}>Start Super Over →</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+// ─── Main ScoringScreen ───────────────────────────────────────────────────────
+
+const ScoringScreen: React.FC = () => {
+  const navigation = useNavigation<any>();
+  const { match, dispatch, canUndo, checkInningsComplete, checkMatchComplete, saveCurrentMatchToHistory } = useMatch();
+  const { C, hapticsEnabled } = useTheme();
+
+  const [extrasType, setExtrasType] = useState<BallType>('wide');
+  const [showExtras, setShowExtras] = useState(false);
+  const [showWicket, setShowWicket] = useState(false);
+  const [showBowler, setShowBowler] = useState(false);
+  const [showScorecard, setShowScorecard] = useState(false);
+  const [showEdit, setShowEdit] = useState(false);
+  const [showSuperOver, setShowSuperOver] = useState(false);
+  const [showDLS, setShowDLS] = useState(false);
+  const [pendingResult, setPendingResult] = useState<{ type: 'innings' | 'match' } | null>(null);
+  const [bowlerMandatory, setBowlerMandatory] = useState(false);
+  const [awaitingBowler, setAwaitingBowler] = useState(false);
+  const processingRef = useRef(false);
+  const handledPhaseRef = useRef<string | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!match) return;
+      if (match.phase === 'completed') {
+        navigation.reset({ index: 0, routes: [{ name: 'MatchSummary' }] });
+        return;
+      }
+      if (match.phase === 'innings-break') {
+        navigation.reset({ index: 0, routes: [{ name: 'InningsBreak' }] });
+        return;
+      }
+    }, [match?.phase, navigation])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      const onBackPress = () => {
+        if (!match) return false;
+        if (match.phase === 'completed') return true;
+        Alert.alert('Leave Match?', 'Your score is auto-saved. Resume from History.', [
+          { text: 'Stay', style: 'cancel' },
+          { text: 'Leave', onPress: () => navigation.navigate('Tabs') },
+        ]);
+        return true;
+      };
+      const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+      return () => sub.remove();
+    }, [match, navigation])
+  );
+
+  useEffect(() => {
+    if (!match) return;
+    if (handledPhaseRef.current === match.phase) return;
+    const check = checkInningsComplete();
+    if (!check.isComplete) return;
+    if (match.currentInnings === 1) {
+      handledPhaseRef.current = match.phase;
+      dispatch({ type: 'END_INNINGS' });
+      setPendingResult({ type: 'innings' });
+    } else {
+      const result = checkMatchComplete();
+      if (result) {
+        handledPhaseRef.current = match.phase;
+        if (result.type === 'tie') {
+          setShowSuperOver(true);
+        } else {
+          dispatch({ type: 'END_MATCH', payload: result });
+          setPendingResult({ type: 'match' });
+        }
+      }
+    }
+  }, [match]);
+
+  useEffect(() => {
+    if (match && match.phase !== handledPhaseRef.current) {
+      if (match.phase === 'innings1' || match.phase === 'innings2') handledPhaseRef.current = null;
+    }
+  }, [match?.phase]);
+
+  if (!match) return null;
+  const inn = match.currentInnings === 1 ? match.firstInnings : match.secondInnings;
+  if (!inn) return null;
+  const { striker, nonStriker } = inn.currentBatsmen;
+
+  const battingRoster = (inn.battingTeamId === match.teamA.id ? match.teamARoster : match.teamBRoster) ?? [];
+  const bowlingRoster = (inn.bowlingTeamId === match.teamA.id ? match.teamARoster : match.teamBRoster) ?? [];
+
+  const willCompleteOver = (isLegal: boolean) => isLegal && inn.balls === 5;
+  const willInningsEnd = (runsAdded: number, isWicket: boolean, isLegal: boolean) => {
+    if (isWicket && inn.wickets >= 9) return true;
+    const futureBalls = inn.overs * 6 + inn.balls + (isLegal ? 1 : 0);
+    if (futureBalls >= match.settings.totalOvers * 6) return true;
+    if (match.currentInnings === 2 && match.firstInnings && inn.totalRuns + runsAdded > match.firstInnings.totalRuns) return true;
+    return false;
+  };
+
+  const requestBowlerChange = (mandatory: boolean) => {
+    setBowlerMandatory(mandatory); setAwaitingBowler(mandatory); setShowBowler(true);
+  };
+
+  const recordBall = useCallback((runs: number, type: BallType = 'normal', extraRuns = 0) => {
+    if (processingRef.current || awaitingBowler) return;
+    processingRef.current = true;
+    const isLegal = type === 'normal' || type === 'bye' || type === 'leg-bye';
+    const overEnding = willCompleteOver(isLegal);
+    const finishes = willInningsEnd(runs + extraRuns, false, isLegal);
+    if (runs === 4 || runs === 6) triggerHaptic('heavy', hapticsEnabled);
+    else if (type !== 'normal') triggerHaptic('medium', hapticsEnabled);
+    else triggerHaptic('light', hapticsEnabled);
+    const event: BallEvent = {
+      id: generateId(), ballNumber: inn.balls + 1, overNumber: inn.overs,
+      runs, ballType: type, isWicket: false,
+      batsmanId: striker?.id || '', bowlerId: inn.currentBowler?.id || '',
+      isLegal, extraRuns, timestamp: Date.now(),
+    };
+    dispatch({ type: 'RECORD_BALL', payload: event });
+    if (overEnding && !finishes) {
+      setTimeout(() => { requestBowlerChange(true); processingRef.current = false; }, 250);
+    } else {
+      setTimeout(() => { processingRef.current = false; }, 150);
+    }
+  }, [inn, match, striker, awaitingBowler, dispatch, hapticsEnabled]);
+
+  const handleExtrasOpen = (type: BallType) => {
+    if (awaitingBowler) return;
+    setExtrasType(type); setShowExtras(true);
+  };
+
+  const handleExtrasSubmit = (battingRuns: number, extraRuns: number) => {
+    const isLegal = extrasType === 'bye' || extrasType === 'leg-bye';
+    const overEnding = willCompleteOver(isLegal);
+    const finishes = willInningsEnd(battingRuns + extraRuns, false, isLegal);
+    const event: BallEvent = {
+      id: generateId(), ballNumber: inn.balls + 1, overNumber: inn.overs,
+      runs: battingRuns, ballType: extrasType, isWicket: false,
+      batsmanId: striker?.id || '', bowlerId: inn.currentBowler?.id || '',
+      isLegal, extraRuns, timestamp: Date.now(),
+    };
+    dispatch({ type: 'RECORD_BALL', payload: event });
+    setShowExtras(false);
+    if (overEnding && !finishes) setTimeout(() => requestBowlerChange(true), 250);
+  };
+
+  const handleWicket = (type: DismissalType, outId: string, newName: string, runsCompleted: number, fielderName?: string) => {
+    if (awaitingBowler) return;
+    triggerHaptic('heavy', hapticsEnabled);
+    const overEnding = willCompleteOver(true);
+    const finishes = willInningsEnd(type === 'run-out' ? runsCompleted : 0, true, true);
+    const newBatsman = createBatsmanStats(newName);
+    const event: BallEvent = {
+      id: generateId(), ballNumber: inn.balls + 1, overNumber: inn.overs,
+      runs: type === 'run-out' ? runsCompleted : 0, ballType: 'normal', isWicket: true,
+      dismissalType: type, fielderName,
+      batsmanId: striker?.id || '', outBatsmanId: outId, newBatsman,
+      bowlerId: inn.currentBowler?.id || '', isLegal: true, extraRuns: 0, timestamp: Date.now(),
+    };
+    dispatch({ type: 'RECORD_BALL', payload: event });
+    setShowWicket(false);
+    if (overEnding && !finishes) setTimeout(() => requestBowlerChange(true), 250);
+  };
+
+  const handleBowlerConfirm = (b: BowlerStats) => {
+    dispatch({ type: 'CHANGE_BOWLER', payload: b });
+    setShowBowler(false); setBowlerMandatory(false); setAwaitingBowler(false);
+  };
+  const handleBowlerCancel = () => { setShowBowler(false); setBowlerMandatory(false); setAwaitingBowler(false); };
+
+  const handleSuperOver = (str: BatsmanStats, ns: BatsmanStats, bwl: BowlerStats) => {
+    dispatch({ type: 'START_SUPER_OVER', payload: { striker: str, nonStriker: ns, bowler: bwl } });
+    setShowSuperOver(false); handledPhaseRef.current = null; navigation.navigate('PlayerSelection');
+  };
+  const handleSuperOverDecline = () => {
+    const result = checkMatchComplete();
+    if (result) { dispatch({ type: 'END_MATCH', payload: result }); setPendingResult({ type: 'match' }); }
+    setShowSuperOver(false);
+  };
+
+  const handlePendingContinue = async () => {
+    if (pendingResult?.type === 'innings') { setPendingResult(null); navigation.navigate('InningsBreak'); }
+    else { await saveCurrentMatchToHistory(); setPendingResult(null); navigation.navigate('MatchSummary'); }
+  };
+
+  const scoringDisabled = awaitingBowler || !!pendingResult;
+  const inningsLabel = match.currentInnings === 1 ? '1st Innings' : '2nd Innings';
+  const battingTeamName = inn.battingTeamId === match.teamA.id ? match.teamA.name : match.teamB.name;
+
+  return (
+    <View style={s.screen}>
+      <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
+
+        {/* ── Score Hero ── */}
+        <ScoreHeader />
+
+        {/* ── Action bar (sits inside hero via margin) ── */}
+        <View style={s.actionBar}>
+          <TouchableOpacity style={s.actionChip} onPress={() =>
+            Alert.alert('All Out', 'End this innings early?', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Yes', style: 'destructive', onPress: () => dispatch({ type: 'DECLARE_ALL_OUT' }) },
+            ])}>
+            <Text style={[s.actionChipText, { color: D.textSecondary }]}>All Out</Text>
+          </TouchableOpacity>
+          {match.currentInnings === 2 && match.firstInnings && (
+            <TouchableOpacity style={s.actionChip} onPress={() => setShowDLS(true)}>
+              <Text style={[s.actionChipText, { color: D.secondary }]}>🌧 DLS</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={s.actionChip} onPress={() => setShowEdit(true)}>
+            <Text style={[s.actionChipText, { color: D.textSecondary }]}>Team</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[s.actionChip, { borderColor: D.secondary + '60', backgroundColor: D.secondaryDim }]} onPress={() => setShowScorecard(true)}>
+            <Text style={[s.actionChipText, { color: D.secondary, fontWeight: '700' }]}>SCORECARD</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ── Batsmen + Bowler container ── */}
+        <View style={s.glassCard}>
+          {/* Batsmen header */}
+          <View style={s.statsHeaderRow}>
+            <Text style={[s.colLabel, { flex: 1 }]}>BATSMAN</Text>
+            {['R', 'B', '4S', '6S', 'SR'].map(h => (
+              <Text key={h} style={s.colLabelNum}>{h}</Text>
+            ))}
+          </View>
+          {/* Striker */}
+          {striker && (() => {
+            const sr = calculateStrikeRate(striker.runs, striker.balls);
+            return (
+              <View style={s.playerRowActive}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 6 }}>
+                  <Text style={{ color: D.primary, fontSize: 16 }}>🏏</Text>
+                  <Text style={s.playerNameActive} numberOfLines={1}>{striker.name}*</Text>
+                </View>
+                <View style={s.statsRow}>
+                  <Text style={[s.statBig, { color: D.textPrimary }]}>{striker.runs}</Text>
+                  <Text style={s.statNorm}>{striker.balls}</Text>
+                  <Text style={[s.statSmall, { color: D.secondary }]}>{striker.fours}</Text>
+                  <Text style={[s.statSmall, { color: D.six }]}>{striker.sixes}</Text>
+                  <Text style={[s.statWide, { color: D.textSecondary }]}>{sr.toFixed(1)}</Text>
+                </View>
+              </View>
+            );
+          })()}
+          {/* Non-striker */}
+          {nonStriker && (() => {
+            const sr = calculateStrikeRate(nonStriker.runs, nonStriker.balls);
+            return (
+              <View style={s.playerRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 6 }}>
+                  <View style={{ width: 22 }} />
+                  <Text style={s.playerName} numberOfLines={1}>{nonStriker.name}</Text>
+                </View>
+                <View style={s.statsRow}>
+                  <Text style={s.statNorm}>{nonStriker.runs}</Text>
+                  <Text style={s.statNorm}>{nonStriker.balls}</Text>
+                  <Text style={s.statSmall}>{nonStriker.fours}</Text>
+                  <Text style={s.statSmall}>{nonStriker.sixes}</Text>
+                  <Text style={s.statWide}>{sr.toFixed(1)}</Text>
+                </View>
+              </View>
+            );
+          })()}
+        </View>
+
+        {/* ── Bowler ── */}
+        {inn.currentBowler && (
+          <View style={[s.glassCard, { marginTop: 6 }]}>
+            <View style={s.statsHeaderRow}>
+              <Text style={[s.colLabel, { flex: 1 }]}>BOWLER</Text>
+              {['O', 'M', 'R', 'W', 'ECO'].map(h => (
+                <Text key={h} style={s.colLabelNum}>{h}</Text>
+              ))}
+            </View>
+            <View style={s.playerRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 6 }}>
+                <Text style={{ color: D.secondary, fontSize: 16 }}>⚾</Text>
+                <Text style={[s.playerNameActive, { color: D.textPrimary }]} numberOfLines={1}>{inn.currentBowler.name}</Text>
+              </View>
+              <View style={s.statsRow}>
+                <Text style={s.statNorm}>{formatOvers(inn.currentBowler.overs, inn.currentBowler.balls)}</Text>
+                <Text style={s.statNorm}>{inn.currentBowler.maidens}</Text>
+                <Text style={s.statNorm}>{inn.currentBowler.runs}</Text>
+                <Text style={[s.statSmall, { color: D.error, fontWeight: '700' }]}>{inn.currentBowler.wickets}</Text>
+                <Text style={s.statWide}>{calculateEconomy(inn.currentBowler.runs, inn.currentBowler.overs, inn.currentBowler.balls).toFixed(1)}</Text>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* ── This Over ── */}
+        <View style={s.thisOverSection}>
+          <Text style={s.colLabel}>THIS OVER</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              {inn.currentOverEvents.length === 0
+                ? <Text style={{ color: D.textMuted, fontSize: 13, paddingLeft: 4 }}>No balls yet this over</Text>
+                : inn.currentOverEvents.map((e) => <BallBadge key={e.id} event={e} />)}
+            </View>
+          </ScrollView>
+        </View>
+
+        {/* ── Awaiting bowler banner ── */}
+        {awaitingBowler && (
+          <View style={s.awaitBanner}>
+            <Text style={s.awaitText}>⏳ Select bowler for the new over</Text>
+            <TouchableOpacity style={s.awaitBtn} onPress={() => requestBowlerChange(true)}>
+              <Text style={s.awaitBtnText}>Select Bowler</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* ── Wait-to-save overlay ── */}
+        {pendingResult && (
+          <View style={s.awaitBanner}>
+            <Text style={[s.awaitText, { fontSize: 16, marginBottom: 4 }]}>
+              {pendingResult.type === 'innings' ? '⏸ Innings Complete!' : '🏆 Match Complete!'}
+            </Text>
+            <Text style={{ color: D.textSecondary, fontSize: 13, textAlign: 'center', marginBottom: Space.sm }}>
+              {pendingResult.type === 'innings'
+                ? 'Use UNDO if needed, then proceed to innings break.'
+                : 'Use UNDO if needed, then save the result.'}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: Space.sm }}>
+              {canUndo && (
+                <TouchableOpacity style={[s.awaitBtn, { backgroundColor: D.error, flex: 1 }]}
+                  onPress={() => { dispatch({ type: 'UNDO_BALL' }); setPendingResult(null); handledPhaseRef.current = null; }}>
+                  <Text style={s.awaitBtnText}>↩ Undo</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity style={[s.awaitBtn, { flex: 1 }]} onPress={handlePendingContinue}>
+                <Text style={s.awaitBtnText}>
+                  {pendingResult.type === 'innings' ? 'Innings Break →' : '💾 Save & View'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* ── KEYPAD ── */}
+        <View style={[s.keypad, scoringDisabled && s.keypadDisabled]}>
+
+          {/* Row 1: 0 1 2 3 */}
+          <View style={s.kRow}>
+            {[0, 1, 2, 3].map((r) => (
+              <TouchableOpacity key={r} style={s.kRun}
+                onPress={() => recordBall(r)} activeOpacity={0.7} disabled={scoringDisabled}>
+                <Text style={s.kRunTxt}>{r === 0 ? '·' : r}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Row 2: 5 · 4 · 6 · W */}
+          <View style={s.kRow}>
+            <TouchableOpacity style={s.kRun}
+              onPress={() => recordBall(5)} activeOpacity={0.7} disabled={scoringDisabled}>
+              <Text style={s.kRunTxt}>5</Text>
+            </TouchableOpacity>
+            {/* 4 */}
+            <TouchableOpacity style={[s.kRun, s.kFour]}
+              onPress={() => recordBall(4)} activeOpacity={0.75} disabled={scoringDisabled}>
+              <Text style={[s.kRunTxt, { color: D.secondary, fontWeight: '800' }]}>4</Text>
+            </TouchableOpacity>
+            {/* 6 */}
+            <TouchableOpacity style={[s.kRun, s.kSix]}
+              onPress={() => recordBall(6)} activeOpacity={0.75} disabled={scoringDisabled}>
+              <Text style={[s.kRunTxt, { color: D.six, fontWeight: '800' }]}>6</Text>
+            </TouchableOpacity>
+            {/* W */}
+            <TouchableOpacity style={[s.kRun, s.kWicket]}
+              onPress={() => !scoringDisabled && setShowWicket(true)} activeOpacity={0.75} disabled={scoringDisabled}>
+              <Text style={[s.kRunTxt, { color: '#fff', fontWeight: '800' }]}>W</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Row 3: WIDE · NO BALL · BYES · LEG B */}
+          <View style={s.kRow}>
+            {[
+              { label: 'WIDE', type: 'wide' as BallType },
+              { label: 'NO BALL', type: 'no-ball' as BallType },
+              { label: 'BYES', type: 'bye' as BallType },
+              { label: 'LEG B', type: 'leg-bye' as BallType },
+            ].map(({ label, type }) => (
+              <TouchableOpacity key={type} style={s.kExtra}
+                onPress={() => handleExtrasOpen(type)} activeOpacity={0.75} disabled={scoringDisabled}>
+                <Text style={s.kExtraTxt}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Row 4: SWAP · UNDO */}
+          <View style={s.kRow}>
+            <TouchableOpacity style={[s.kUtil, { flex: 2 }]}
+              onPress={() => dispatch({ type: 'SWAP_BATSMEN' })} activeOpacity={0.75} disabled={scoringDisabled}>
+              <Text style={s.kUtilTxt}>⇌  SWAP</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[s.kUtil, { flex: 2 }, !canUndo && { opacity: 0.35 }]}
+              onPress={() => canUndo && dispatch({ type: 'UNDO_BALL' })}
+              activeOpacity={0.75} disabled={!canUndo || scoringDisabled}>
+              <Text style={[s.kUtilTxt, canUndo && { color: D.error }]}>↩  UNDO</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+      </ScrollView>
+
+      {/* ── Modals ── */}
+      <ExtrasModal visible={showExtras} type={extrasType}
+        wideCountsAsRun={match.settings.wideCountsAsRun} noBallCountsAsRun={match.settings.noBallCountsAsRun}
+        onSubmit={handleExtrasSubmit} onCancel={() => setShowExtras(false)} />
+      <WicketModal visible={showWicket} striker={striker} nonStriker={nonStriker}
+        currentBowler={inn.currentBowler} battingRoster={battingRoster}
+        onConfirm={handleWicket} onCancel={() => setShowWicket(false)} />
+      <BowlerSelectModal visible={showBowler} bowlers={inn.bowlers} currentId={inn.currentBowler?.id || ''}
+        mandatory={bowlerMandatory} roster={bowlingRoster}
+        onConfirm={handleBowlerConfirm} onCancel={handleBowlerCancel} />
+      <ScorecardModal visible={showScorecard} onClose={() => setShowScorecard(false)} />
+      <MatchEditModal visible={showEdit} onClose={() => setShowEdit(false)} />
+      <SuperOverModal visible={showSuperOver} battingRoster={battingRoster} bowlingRoster={bowlingRoster}
+        onStart={handleSuperOver} onDecline={handleSuperOverDecline} />
+      <DLSModal visible={showDLS} onClose={() => setShowDLS(false)} />
+    </View>
+  );
+};
+
+// ─── Styles ───────────────────────────────────────────────────────────────────
+
+const s = StyleSheet.create({
+  screen:  { flex: 1, backgroundColor: D.bg },
+  scroll:  { padding: 16, paddingBottom: 80, gap: 6 },
+
+  // ── Hero scoreboard ──
+  hero: {
+    borderRadius: 16, backgroundColor: D.surface, borderWidth: 1, borderColor: D.border,
+    padding: 16, marginBottom: 2, overflow: 'hidden',
+  },
+  heroBg: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'transparent',
+    borderTopColor: D.secondary + '18', borderTopWidth: 60,
+  },
+  heroScore: { fontSize: 52, fontWeight: '800', color: D.textPrimary, letterSpacing: -1.5, lineHeight: 58 },
+  heroScoreDim: { fontSize: 30, fontWeight: '700', color: D.textSecondary, marginBottom: 6 },
+  heroNeed: { fontSize: 13, color: D.textSecondary, marginTop: 2 },
+  heroMeta: { fontSize: 13, color: D.textSecondary, fontVariant: ['tabular-nums'] },
+  oversChip: {
+    backgroundColor: D.surfaceTop, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5,
+    borderWidth: 1, borderColor: D.border, marginTop: 2,
+  },
+  oversChipText: { color: D.textPrimary, fontSize: 12, fontWeight: '600' },
+  progressTrack: {
+    height: 3, borderRadius: 2, backgroundColor: D.surfaceTop, marginTop: 14, overflow: 'hidden',
+  },
+  progressFill: { height: 3, borderRadius: 2, backgroundColor: D.secondary },
+
+  // ── Action chips (inside hero) ──
+  actionBar: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 2 },
+  actionChip: {
+    paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8,
+    borderWidth: 1, borderColor: D.border, backgroundColor: D.surfaceHigh,
+  },
+  actionChipText: { fontSize: 11, fontWeight: '600', letterSpacing: 0.5 },
+
+  // ── Glass cards ──
+  glassCard: {
+    borderRadius: 16, backgroundColor: D.surface, borderWidth: 1,
+    borderColor: D.border, overflow: 'hidden',
+  },
+
+  // ── Stat table helpers ──
+  statsHeaderRow: {
+    flexDirection: 'row', alignItems: 'center',
+    paddingHorizontal: 12, paddingVertical: 7,
+    backgroundColor: D.surfaceTop + '60',
+    borderBottomWidth: 1, borderBottomColor: D.border,
+  },
+  colLabel: {
+    fontSize: 10, fontWeight: '700', letterSpacing: 1.5,
+    textTransform: 'uppercase', color: D.textMuted,
+  },
+  colLabelNum: { width: 32, textAlign: 'center', fontSize: 10, fontWeight: '700', letterSpacing: 0.5, color: D.textMuted },
+
+  playerRowActive: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingHorizontal: 12, paddingVertical: 10,
+    backgroundColor: D.primaryDim,
+    borderBottomWidth: 1, borderBottomColor: D.border,
+  },
+  playerRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingHorizontal: 12, paddingVertical: 10,
+  },
+  playerNameActive: { fontSize: 15, fontWeight: '700', color: D.textPrimary, flex: 1 },
+  playerName:       { fontSize: 14, fontWeight: '400', color: D.textSecondary, flex: 1 },
+
+  statsRow: { flexDirection: 'row', alignItems: 'center', gap: 0 },
+  statBig:  { width: 32, textAlign: 'center', fontSize: 16, fontWeight: '800', color: D.textPrimary },
+  statNorm: { width: 32, textAlign: 'center', fontSize: 13, fontWeight: '500', color: D.textSecondary, fontVariant: ['tabular-nums'] },
+  statSmall:{ width: 24, textAlign: 'center', fontSize: 13, fontWeight: '600', color: D.textSecondary },
+  statWide: { width: 46, textAlign: 'right',  fontSize: 12, color: D.textMuted, fontVariant: ['tabular-nums'] },
+
+  // ── This Over ──
+  thisOverSection: {
+    borderRadius: 16, backgroundColor: D.surface,
+    borderWidth: 1, borderColor: D.border, padding: 12,
+  },
+
+  // ── Ball badge ──
+  badge: {
+    width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1,
+  },
+  badgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.2 },
+
+  // ── Awaiting / pending banners ──
+  awaitBanner: {
+    borderRadius: 16, padding: 16, alignItems: 'center',
+    backgroundColor: D.primaryDim, borderWidth: 1, borderColor: D.primary + '60',
+  },
+  awaitText: { color: D.primary, fontWeight: '700', fontSize: 14, marginBottom: 8, textAlign: 'center' },
+  awaitBtn: {
+    backgroundColor: D.primary, borderRadius: 10, paddingVertical: 10,
+    paddingHorizontal: 20, alignItems: 'center',
+  },
+  awaitBtnText: { color: D.bg, fontWeight: '700', fontSize: 13 },
+
+  // ── Keypad ──
+  keypad: { borderRadius: 16, backgroundColor: D.surface, borderWidth: 1, borderColor: D.border, padding: 12, gap: 8 },
+  keypadDisabled: { opacity: 0.4 },
+  kRow: { flexDirection: 'row', gap: 8 },
+
+  kRun: {
+    flex: 1, minHeight: 56, borderRadius: 12,
+    backgroundColor: D.surfaceTop, borderWidth: 1, borderColor: D.border,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  kRunTxt: { fontSize: 20, fontWeight: '700', color: D.textPrimary },
+
+  kFour: {
+    backgroundColor: D.secondaryDim, borderColor: D.secondary + '50',
+    shadowColor: D.secondary, shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 0 }, elevation: 3,
+  },
+  kSix: {
+    backgroundColor: D.sixDim, borderColor: D.six + '50',
+    shadowColor: D.six, shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 0 }, elevation: 3,
+  },
+  kWicket: {
+    backgroundColor: D.error + '22', borderColor: D.error + '60',
+    shadowColor: D.error, shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 0 }, elevation: 3,
+  },
+
+  kExtra: {
+    flex: 1, minHeight: 44, borderRadius: 10,
+    backgroundColor: D.surfaceHigh, borderWidth: 1, borderColor: D.border,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  kExtraTxt: { fontSize: 10, fontWeight: '700', color: D.textSecondary, letterSpacing: 0.5 },
+
+  kUtil: {
+    minHeight: 44, borderRadius: 10,
+    backgroundColor: D.surfaceHigh, borderWidth: 1, borderColor: D.border,
+    alignItems: 'center', justifyContent: 'center', flexDirection: 'row',
+  },
+  kUtilTxt: { fontSize: 11, fontWeight: '700', color: D.textSecondary, letterSpacing: 0.5 },
+
+  // ── Modals ──
+  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.82)', justifyContent: 'flex-end' },
+  modalBox: {
+    backgroundColor: D.surfaceHigh, borderTopLeftRadius: 24, borderTopRightRadius: 24,
+    padding: 24, paddingBottom: 40,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '700', color: D.textPrimary, marginLeft: 10 },
+  modalLabel: { fontSize: 10, fontWeight: '700', color: D.textMuted, letterSpacing: 1.5, textTransform: 'uppercase', marginBottom: 8 },
+  dot: { width: 12, height: 12, borderRadius: 6 },
+
+  mInput: {
+    borderRadius: 12, padding: 14, fontSize: 15,
+    borderWidth: 1, borderColor: D.border,
+    backgroundColor: D.surface, color: D.textPrimary, marginBottom: 6,
+  },
+  sugBox: { backgroundColor: D.surfaceBright, borderWidth: 1, borderColor: D.border, borderRadius: 12, marginTop: 2 },
+  sugRow: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: D.border },
+
+  mBtnPrimary: {
+    flex: 1, paddingVertical: 14, borderRadius: 12,
+    backgroundColor: D.primary, alignItems: 'center',
+  },
+  mBtnGhost: {
+    flex: 1, paddingVertical: 14, borderRadius: 12,
+    backgroundColor: D.surface, borderWidth: 1, borderColor: D.border, alignItems: 'center',
+  },
+
+  optBtn: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    padding: 14, borderRadius: 12, borderWidth: 1, borderColor: D.border,
+    backgroundColor: D.surface, marginBottom: 8,
+  },
+  optBtnActive: { borderColor: D.primary, backgroundColor: D.primaryDim },
+
+  runChip: {
+    flex: 1, paddingVertical: 12, borderRadius: 10,
+    backgroundColor: D.surface, borderWidth: 1, borderColor: D.border, alignItems: 'center',
+  },
+  runChipActive: { backgroundColor: D.primary, borderColor: D.primary },
+  runChipText: { fontSize: 16, fontWeight: '700', color: D.textSecondary },
+
+  totalBox: { marginTop: 12, padding: 12, borderRadius: 10, backgroundColor: D.surface },
+
+  chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  typeChip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: D.border, backgroundColor: D.surface },
+  typeChipActive: { backgroundColor: D.error, borderColor: D.error },
+  typeChipText: { fontSize: 13, fontWeight: '600', color: D.textSecondary },
+
+  scTab: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center', borderWidth: 1, borderColor: D.border, backgroundColor: D.surface },
+  scTabText: { fontSize: 12, fontWeight: '700', color: D.textMuted },
+
+  scTeamLabel: { fontSize: 12, fontWeight: '700', marginBottom: 8, marginTop: 4, letterSpacing: 0.5 },
+  scHeaderRow: {
+    flexDirection: 'row', paddingVertical: 6, paddingHorizontal: 4,
+    backgroundColor: D.surfaceTop + '60', borderBottomWidth: 1, borderBottomColor: D.border,
+    borderRadius: 6, marginBottom: 2,
+  },
+  scCell: { fontSize: 13 },
+  scNum: { width: 36, textAlign: 'center', fontSize: 12, fontVariant: ['tabular-nums'] },
+  scDataRow: {
+    flexDirection: 'row', alignItems: 'center',
+    paddingVertical: 7, paddingHorizontal: 4,
+    borderBottomWidth: 1, borderBottomColor: D.border,
+  },
+
+  dlsInfoBox: {
+    borderRadius: 12, padding: 14,
+    backgroundColor: D.surface, borderWidth: 1, borderColor: D.border,
+  },
+  dlsResult: {
+    marginTop: 20, borderRadius: 12, padding: 16,
+    backgroundColor: D.primaryDim, borderWidth: 1, borderColor: D.primary + '40',
+  },
+
+  rosterHeader: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    borderRadius: 10, padding: 10, marginBottom: 8, borderWidth: 1,
+  },
+  rosterRow: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingVertical: 10, borderBottomWidth: 1,
+  },
+  rosterBadge: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+});
+
+export default ScoringScreen;
